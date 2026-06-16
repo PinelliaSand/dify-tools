@@ -1,0 +1,14 @@
+config.json
+upload_ready/
+metadata.csv
+upload_manifest.csv
+failed_uploads.csv
+metadata_errors.txt
+metadata_warnings.txt
+metadata_update_result.json
+metadata_update_existing_result.json
+resolved_dataset.json
+scan_report.txt
+unmatched_documents.csv
+__pycache__/
+*.pyc

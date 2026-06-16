@@ -1,0 +1,29 @@
+{
+  "api_base": "http://192.168.62.19:8080/v1",
+  "api_key": "替换为你的Knowledge_API_Key",
+  "dataset_id": "",
+  "dataset_name": "",
+  "dataset_name_suffix": "test",
+  "auto_create_dataset": true,
+  "dataset_permission": "only_me",
+  "dataset_provider": "vendor",
+  "dataset_description": "由离线批量导入脚本自动创建",
+  "metadata_csv": "metadata.csv",
+  "upload_file_column": "staged_file_path",
+  "metadata_fields": [
+    {"name": "department", "type": "string"},
+    {"name": "material_type", "type": "string"},
+    {"name": "year", "type": "number"}
+  ],
+  "indexing_technique": "high_quality",
+  "embedding_model": "bge-m3-new",
+  "embedding_model_provider": "langgenius/huggingface_tei/huggingface_tei",
+  "sync_dataset_config_on_run": true,
+  "fallback_to_economy_when_model_disabled": false,
+  "process_rule_mode": "automatic",
+  "metadata_batch_size": 50,
+  "wait_indexing": true,
+  "poll_interval_seconds": 5,
+  "poll_timeout_seconds": 3600,
+  "skip_existing_by_upload_name": true
+}
