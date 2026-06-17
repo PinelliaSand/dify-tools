@@ -1,185 +1,296 @@
-# Dify 离线批量上传 + 自动元数据工具包
+# Dify 多处室离线批量同步工具
 
 目标：
-- 本地资料不访问公网；
-- 脚本只连接指定的内网 Dify API；
-- 自动扫描本地处室文件夹；
-- 自动生成 `metadata.csv` 和 `upload_ready`；
-- 自动创建或复用 Dify 知识库；
-- 自动上传文件并写入 metadata。
+- 本地多个处室文件夹自动同步到 Dify 同名知识库；
+- 不再添加 `test` 后缀；
+- 已有同名知识库精确复用，不重复创建；
+- 新文件上传，未变化文件跳过，变化文件删除旧文档后重新上传；
+- 用 `source_key + file_hash` 判断是否重复和是否变化；
+- 使用 `high_quality + bge-m3-new`，不自动降级 economy。
 
-当前 Dify metadata 字段：
+## 资料结构
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| department | string | 处室名称，例如 计划财务处 |
-| material_type | string | 材料分类，优先取标准分类，否则取最近一级非年份文件夹名 |
-| year | number | 年份，例如 2024；识别不到时 CSV 写 unknown，上传时跳过 year |
-
-## 一、Dify 连接配置
-
-当前测试配置文件：
+支持以下主流结构：
 
 ```text
-config.json
+资料根目录/
+  计划财务处/
+    2024/
+      工作总结/
+        xxx.docx
+    工作进展材料/
+      2025/
+        xxx.pdf
+    工作总结/
+      2024_年度工作总结.docx
+  总办公室/
+    2024/
+      收文/
+        xxx.pdf
+    发文/
+      2025/
+        xxx.docx
 ```
 
-已经配置：
+普通处室 `material_type` 只允许：
+
+```text
+政策文件
+法律法规
+讲话稿
+工作总结
+工作进展材料
+典型案例
+调研报告
+```
+
+总办公室只允许：
+
+```text
+收文
+发文
+```
+
+非标准目录，例如 `财务报表 / 预算材料 / 项目材料 / 绩效评价`，会写入 `topic`。如果路径中没有 7 类材料目录，则 `material_type=待复核`，校验时会输出 `metadata_review_required.csv`。
+
+## 正式配置
+
+复制并修改：
+
+```powershell
+copy config.example.json config.json
+```
+
+正式关键配置：
 
 ```json
 {
   "api_base": "http://192.168.62.19:8080/v1",
   "api_key": "你的 Knowledge API Key",
-  "dataset_id": "",
-  "dataset_name": "",
-  "dataset_name_suffix": "test",
+  "dataset_name_suffix": "",
   "auto_create_dataset": true,
+  "dataset_permission": "all_team_members",
   "indexing_technique": "high_quality",
-  "embedding_model": "bge-m3-new",
-  "embedding_model_provider": "langgenius/huggingface_tei/huggingface_tei"
+  "embedding_model_required": "bge-m3-new",
+  "fallback_to_economy_when_model_disabled": false,
+  "sync_delete": false
 }
 ```
 
-`dataset_id` 留空时，脚本会从 `metadata.csv` 中读取唯一的 `department`，然后自动创建或复用：
+## 运行命令
+
+## 一键脚本
+
+推荐目录结构：
 
 ```text
-处室名 + test
+知识库测试/
+  dify_offline_metadata_tools/   <- A：代码文件夹，在这里运行脚本
+  资料文件夹/                    <- B：资料文件夹，下面是各处室文件夹
 ```
 
-例如：
+路径写在代码文件夹里的 `.env`：
 
 ```text
-计划财务处test
+SOURCE_ROOT=../资料文件夹
 ```
 
-后期正式版本只需要把 `dataset_name_suffix` 从 `test` 改成空字符串：
+`SOURCE_ROOT` 可以是相对路径，也可以是绝对路径。相对路径以 A 代码文件夹为基准。比如 `../资料文件夹` 表示“代码文件夹旁边的资料文件夹”。
 
-```json
-"dataset_name_suffix": ""
+Windows 下可以直接双击：
+
+```text
+00生成全处室模拟资料.bat
 ```
 
-## 二、扫描本地资料
+只生成/补齐 `资料文件夹`，不扫描、不上传。
 
-如果 root 是处室上级目录：
+```text
+一键本地扫描校验.bat
+```
+
+按 `.env` 找资料文件夹，扫描、校验，并输出：
+
+```text
+metadata.csv
+metadata_sync_ready.csv
+sync_excluded_review.csv
+upload_ready/
+```
+
+其中 `metadata_sync_ready.csv` 已自动排除 `待复核` 和 `year=unknown` 的测试文件，可以用于正式同步。
+
+```text
+一键同步到Dify.bat
+```
+
+按 `.env` 找资料文件夹，扫描、校验、过滤待复核记录，然后调用 Dify API 上传。这个脚本会真实写入 Dify 知识库。
+
+```text
+一键提取资料上传Dify.bat
+```
+
+同上，是给正式使用准备的直白入口。
+
+```text
+一键清空Dify对应知识库文档.bat
+```
+
+先预览，再要求输入 `YES`。只清空 `SOURCE_ROOT` 下一级处室文件夹同名的 Dify 知识库文档，不删除知识库本身，也不处理其他知识库。
+
+麒麟/Linux 下使用 `.sh`：
+
+```bash
+cd /path/to/知识库测试/dify_offline_metadata_tools
+chmod +x *.sh
+./one_click_scan_validate.sh
+./one_click_extract_upload.sh
+```
+
+清空对应知识库文档：
+
+```bash
+./clear_dify_documents_by_local_folders.sh
+```
+
+生成模拟资料：
+
+```bash
+./create_mock_department_files.sh
+```
+
+麒麟/Linux 推荐同样使用 A/B 结构：
+
+```text
+知识库测试/
+  dify_offline_metadata_tools/
+  资料文件夹/
+```
+
+`.env` 里的相对路径 `SOURCE_ROOT=../资料文件夹` 在 Windows 和麒麟/Linux 上都能用。
+
+## 路径确认规则
+
+`06_one_click_extract_upload.py` 会按这个顺序确认资料根目录：
+
+1. 命令行 `--root`；
+2. `.env` 里的 `SOURCE_ROOT`；
+3. `.env` 里的 `DATA_DIR_NAME`，到代码文件夹的上一级目录里找同名文件夹；
+4. 自动尝试代码文件夹旁边的 `资料文件夹 / 正式资料 / 资料库 / B`。
+
+扫描时会递归读取 `SOURCE_ROOT` 下各处室文件夹中的文件。每个文件会在 `metadata.csv` 中记录：
+
+```text
+file_path          原始文件路径
+staged_file_path   复制到 upload_ready 后的上传路径
+source_path        相对资料根目录的稳定路径
+source_key         source_path 标准化后生成的 sha1
+```
+
+Dify 上传时优先使用 `staged_file_path`，也就是 `upload_ready` 里已经重命名过的文件；如果没有这个字段，才回退使用 `file_path` 原文件。
+
+扫描所有处室：
 
 ```powershell
-python 01_scan_metadata.py --root "C:\Users\JimmyL\Desktop\农业农村厅政务公开文件\知识库测试" --only-department "计划财务处" --out metadata.csv --stage-dir upload_ready
+python 01_scan_metadata.py --root "D:\正式资料" --out metadata.csv --stage-dir upload_ready
 ```
 
-如果 root 直接就是处室目录：
+只扫描指定处室：
 
 ```powershell
-python 01_scan_metadata.py --root "C:\Users\JimmyL\Desktop\农业农村厅政务公开文件\知识库测试\计划财务处" --department-name "计划财务处" --out metadata.csv --stage-dir upload_ready
+python 01_scan_metadata.py --root "D:\正式资料" --only-department "计划财务处" --out metadata.csv --stage-dir upload_ready
 ```
 
-输出：
-- `metadata.csv`
-- `upload_ready/`
-- `scan_report.txt`
+root 直接是某个处室：
 
-当前测试目录：
-
-```text
-计划财务处/
-  2024年/
-    财务报表/
-      4768755.pdf
+```powershell
+python 01_scan_metadata.py --root "D:\正式资料\计划财务处" --department-name "计划财务处" --out metadata.csv --stage-dir upload_ready
 ```
 
-会生成：
-
-```text
-department = 计划财务处
-material_type = 财务报表
-year = 2024
-```
-
-## 三、校验 metadata.csv
-
-默认校验模式适合当前自动流程，不限制 material_type 必须是 7 类：
+校验：
 
 ```powershell
 python 02_validate_metadata.py --csv metadata.csv
 ```
 
-如果以后要恢复 README 里普通处室 7 类规则，可以加严格模式：
+正式同步到 Dify：
 
 ```powershell
-python 02_validate_metadata.py --csv metadata.csv --strict-material-types
+python 05_prepare_sync_csv.py --csv metadata.csv --out metadata_sync_ready.csv --excluded-out sync_excluded_review.csv
+python 03_dify_sync_by_department.py --config config.json --csv metadata_sync_ready.csv
 ```
 
-输出：
-- `metadata_errors.txt`：有错误时生成，脚本会停止；
-- `metadata_warnings.txt`：有警告时生成，例如 `year=unknown`。
-
-## 四、自动创建知识库、上传文件、写入 metadata
+显式同步删除远程多余文档：
 
 ```powershell
-python 03_dify_upload_and_metadata.py --config config.json
+python 03_dify_sync_by_department.py --config config.json --csv metadata.csv --sync-delete
 ```
 
-脚本会自动执行：
+## Metadata 字段
 
-1. 根据 `department + dataset_name_suffix` 查找或创建知识库；
-2. 创建缺失的 Dify metadata 字段；
-3. 上传 `upload_ready` 中的文件；
-4. 记录 Dify 返回的 `document_id`；
-5. 批量写入 `department/material_type/year`；
-6. 可选等待索引完成。
+正式字段：
 
-当前 Dify API 返回的可用 embedding 模型名是 `bge-m3-new`，provider 是 `langgenius/huggingface_tei/huggingface_tei`。脚本会在创建知识库、同步已有知识库配置、上传文件时显式传入这两个字段，避免使用 Dify 默认的旧模型。
-
-输出：
-- `resolved_dataset.json`：实际使用的知识库名称和 dataset_id；
-- `upload_manifest.csv`：本地文件和 Dify document_id 的映射；
-- `failed_uploads.csv`：上传失败记录；
-- `metadata_update_result.json`：metadata 写入结果。
-
-## 五、完整测试命令
-
-进入工具目录：
-
-```powershell
-cd "C:\Users\JimmyL\Desktop\农业农村厅政务公开文件\知识库测试\dify_offline_metadata_tools"
+```text
+department
+department_type
+material_type
+topic
+year
+doc_role
+quality
+source_path
+source_key
+file_hash
+file_size
+modified_time
+keywords
+original_file_name
+upload_name
 ```
 
-当前模拟环境推荐：
+`source_key = sha1(source_path 标准化小写后的值)`。
 
-```powershell
-python 01_scan_metadata.py --root "C:\Users\JimmyL\Desktop\农业农村厅政务公开文件\知识库测试" --only-department "计划财务处" --out metadata.csv --stage-dir upload_ready
-python 02_validate_metadata.py --csv metadata.csv
-python 03_dify_upload_and_metadata.py --config config.json
+`upload_name` 格式：
+
+```text
+department__material_type__year__source_key前10位__原文件名
 ```
 
-如果后期 root 直接指向真实处室文件夹：
+## 同步规则
 
-```powershell
-python 01_scan_metadata.py --root "D:\政务资料\计划财务处" --department-name "计划财务处" --out metadata.csv --stage-dir upload_ready
-python 02_validate_metadata.py --csv metadata.csv
-python 03_dify_upload_and_metadata.py --config config.json
+- Dify 无 `source_key`：新增上传；
+- Dify 有 `source_key` 且 `file_hash` 相同：跳过；
+- Dify 有 `source_key` 但 `file_hash` 不同：删除旧文档并重新上传；
+- Dify 有 `source_key` 但本地不存在：默认不删除，除非传 `--sync-delete`。
+
+## 输出文件
+
+扫描：
+
+```text
+metadata.csv
+upload_ready/
+scan_report.txt
 ```
 
-## 六、备用：已有文件手工上传后补写 metadata
+校验：
 
-正式流程不推荐这个方式。只有已经手工上传过文件时使用：
-
-```powershell
-python 04_update_existing_by_filename.py --config config.json
+```text
+metadata_errors.txt
+metadata_warnings.txt
+metadata_review_required.csv
 ```
 
-它会检查 Dify 里是否有重名文档。如果重名，会停止，避免错配。
+同步：
 
-## 七、上传后检查
-
-在 Dify 里检查：
-- 是否出现 `计划财务处test` 知识库；
-- 文档数量是否等于 `metadata.csv` 行数；
-- 随机点开几个文档，metadata 是否有 `department/material_type/year`；
-- 索引状态是否 completed；
-- 当前样例应看到 `department=计划财务处`、`material_type=财务报表`、`year=2024`。
-
-## 八、离线注意事项
-
-脚本只连接 `config.json` 中的 `api_base`，不会调用公网 API。
-
-但 Dify 自身索引时会调用它配置的 embedding/rerank/LLM 服务。请确认 Dify 后台使用的是本地或内网模型，否则文本可能被 Dify 服务端发到外部模型服务。
+```text
+sync_report.txt
+sync_manifest.csv
+created_datasets.csv
+reused_datasets.csv
+uploaded_documents.csv
+updated_documents.csv
+skipped_documents.csv
+deleted_documents.csv
+failed_documents.csv
+```

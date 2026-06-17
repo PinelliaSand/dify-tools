@@ -2,69 +2,112 @@
 import argparse
 import csv
 import os
-import re
 from collections import Counter
 
 NORMAL_TYPES = {"政策文件", "法律法规", "讲话稿", "工作总结", "工作进展材料", "典型案例", "调研报告"}
 OFFICE_TYPES = {"收文", "发文"}
-REQUIRED = ["upload_name", "department", "material_type", "year", "source_path"]
-YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
+VALID_DEPARTMENT_TYPES = {"普通处室", "总办公室"}
+VALID_YEARS = {"2023", "2024", "2025", "unknown"}
+REQUIRED = [
+    "upload_name", "department", "department_type", "material_type", "year",
+    "source_path", "source_key", "file_hash",
+]
+
+
+def read_rows(path):
+    with open(path, "r", encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def write_rows(path, rows, fieldnames):
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def remove_if_exists(path):
+    if os.path.exists(path):
+        os.remove(path)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--csv", required=True, help="metadata.csv")
     parser.add_argument("--file-column", default="staged_file_path", help="文件路径列，默认 staged_file_path")
-    parser.add_argument(
-        "--strict-material-types",
-        action="store_true",
-        help="开启后按 README 的普通处室 7 类/总办公室收发文规则校验 material_type",
-    )
     args = parser.parse_args()
 
     errors = []
     warnings = []
-    with open(args.csv, "r", encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.DictReader(f))
+    rows = read_rows(args.csv)
     if not rows:
         raise SystemExit("CSV 为空")
 
     upload_names = [r.get("upload_name", "").strip() for r in rows]
-    for name, c in Counter(upload_names).items():
-        if name and c > 1:
+    for name, count in Counter(upload_names).items():
+        if name and count > 1:
             errors.append(f"upload_name 重复：{name}")
 
-    for idx, r in enumerate(rows, start=2):
+    source_keys = [r.get("source_key", "").strip() for r in rows]
+    for key, count in Counter(source_keys).items():
+        if key and count > 1:
+            errors.append(f"source_key 重复：{key}")
+
+    review_rows = []
+    for idx, row in enumerate(rows, start=2):
         for col in REQUIRED:
-            if not r.get(col, "").strip():
+            if not row.get(col, "").strip():
                 errors.append(f"第{idx}行缺少必填字段：{col}")
 
-        dept_type = r.get("department_type", "").strip()
-        material_type = r.get("material_type", "").strip()
-        department = r.get("department", "").strip()
-        year = r.get("year", "").strip()
+        department = row.get("department", "").strip()
+        department_type = row.get("department_type", "").strip()
+        material_type = row.get("material_type", "").strip()
+        topic = row.get("topic", "").strip()
+        year = row.get("year", "").strip()
 
-        if department == "待复核" or material_type == "待复核":
-            warnings.append(f"第{idx}行 department/material_type 需要复核：{department}/{material_type}")
+        if department_type not in VALID_DEPARTMENT_TYPES:
+            errors.append(f"第{idx}行 department_type 必须是 普通处室/总办公室，当前：{department_type}")
 
-        if dept_type and dept_type not in {"普通处室", "总办公室"}:
-            warnings.append(f"第{idx}行 department_type 建议为 普通处室/总办公室，当前：{dept_type}")
+        needs_review = False
+        is_office = department_type == "总办公室" or department == "总办公室"
+        if is_office:
+            if department != "总办公室":
+                errors.append(f"第{idx}行 department_type=总办公室，但 department 不是总办公室")
+            if material_type == "待复核":
+                needs_review = True
+                warnings.append(f"第{idx}行 总办公室 material_type=待复核，需要人工复核：{row.get('source_path', '')}")
+            elif material_type not in OFFICE_TYPES:
+                errors.append(f"第{idx}行 总办公室 material_type 必须是 收文/发文，当前：{material_type}")
+        elif material_type == "待复核":
+            needs_review = True
+            warnings.append(f"第{idx}行 material_type=待复核，需要人工复核：{row.get('source_path', '')}")
+        elif material_type not in NORMAL_TYPES:
+            errors.append(f"第{idx}行 普通处室 material_type 必须是 7 类之一，当前：{material_type}；细分类请写入 topic")
 
-        if args.strict_material_types:
-            if dept_type == "总办公室" or department == "总办公室":
-                if material_type not in OFFICE_TYPES:
-                    errors.append(f"第{idx}行 总办公室 material_type 必须是 收文/发文，当前：{material_type}")
-            elif material_type not in NORMAL_TYPES:
-                errors.append(f"第{idx}行 普通处室 material_type 不在7类清单中：{material_type}")
-
-        if year != "unknown" and not YEAR_RE.match(year):
-            warnings.append(f"第{idx}行 year 建议为 4 位年份或 unknown，当前：{year}")
-        if year == "unknown":
+        if year not in VALID_YEARS:
+            errors.append(f"第{idx}行 year 必须是 2023/2024/2025/unknown，当前：{year}")
+        elif year == "unknown":
+            needs_review = True
             warnings.append(f"第{idx}行 year=unknown；Dify year 是 number 字段，上传时会跳过该字段")
 
-        file_path = r.get(args.file_column, "").strip() or r.get("file_path", "").strip()
-        if file_path and not os.path.exists(file_path):
+        if material_type == "待复核" and topic:
+            target = "收文/发文" if is_office else "7 类"
+            warnings.append(f"第{idx}行 topic={topic}，但 material_type 仍需人工归入 {target}")
+
+        file_path = row.get(args.file_column, "").strip() or row.get("file_path", "").strip()
+        if not file_path:
+            errors.append(f"第{idx}行缺少 staged_file_path 或 file_path")
+        elif not os.path.exists(file_path):
             errors.append(f"第{idx}行文件不存在：{file_path}")
+
+        if needs_review:
+            review_rows.append(row)
+
+    if review_rows:
+        write_rows("metadata_review_required.csv", review_rows, rows[0].keys())
+        print(f"需人工复核 {len(review_rows)} 行，已输出 metadata_review_required.csv")
+    else:
+        remove_if_exists("metadata_review_required.csv")
 
     if errors:
         with open("metadata_errors.txt", "w", encoding="utf-8") as f:
@@ -73,12 +116,9 @@ def main():
         for e in errors[:50]:
             print("ERROR:", e)
         if len(errors) > 50:
-            print(f"还有 {len(errors)-50} 条错误未显示")
+            print(f"还有 {len(errors) - 50} 条错误未显示")
         raise SystemExit(1)
-    else:
-        old_error = "metadata_errors.txt"
-        if os.path.exists(old_error):
-            os.remove(old_error)
+    remove_if_exists("metadata_errors.txt")
 
     if warnings:
         with open("metadata_warnings.txt", "w", encoding="utf-8") as f:
@@ -87,11 +127,9 @@ def main():
         for w in warnings[:20]:
             print("WARN:", w)
         if len(warnings) > 20:
-            print(f"还有 {len(warnings)-20} 条警告未显示")
+            print(f"还有 {len(warnings) - 20} 条警告未显示")
     else:
-        old_warning = "metadata_warnings.txt"
-        if os.path.exists(old_warning):
-            os.remove(old_warning)
+        remove_if_exists("metadata_warnings.txt")
         print("校验通过")
 
 
